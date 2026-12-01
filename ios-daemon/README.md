@@ -238,14 +238,40 @@ launchctl bootout system/com.trolllink.videodaemon        # 停止
    （具体键名需从真机崩溃日志 / `log stream` 的错误码推断）。
 
 7. **SIGTERM / SIGINT**
-   `main.m` 用 GCD signal source 监听 SIGTERM 优雅退出，SIGINT 显式忽略（launchd 场景无需响应
-   Ctrl-C，进程由 KeepAlive 托管）。真机执行 `launchctl kickstart -k system/com.trolllink.videodaemon`
+   `main.m` 用 GCD signal source 同时监听 SIGTERM 与 SIGINT，均能优雅退出并释放 5902。
+   真机执行 `launchctl kickstart -k system/com.trolllink.videodaemon`
    确认能干净退出并重启（日志出现 `收到 SIGTERM，退出`）。
 
 8. **shutdown 时序（残余低概率风险）**
    `main.m shutdown` 先停采集再停编码；若 captureQueue 上有 in-flight 帧恰好在 encoder stop 之后
    调用 `encodePixelBuffer`，会读到已 `running=NO` 的 encoder 并安全返回（有 running 检查）。
    真机反复 kickstart 20 次，确认无偶发崩溃。
+
+---
+
+## 7.5 状态文件（供 iOS 面板 App 读取）
+
+daemon 运行时会把当前阶段写到一个 JSON 状态文件：
+
+```
+/var/jb/var/log/trolldaemon.status
+```
+
+内容示例（原子写入，面板可随时读取）：
+
+```json
+{"stage":"listening","detail":"等待客户端 TCP 5902","width":1292,"height":2800,
+ "fps":60,"frames":0,"clients":0,"port":5902,"pid":1234,"ts":1700000000}
+```
+
+`stage` 取值与含义（面板据此显示 daemon 卡在哪一步）：
+- `starting`：初始化中
+- `error`：启动失败，`detail` 是具体原因（采集失败 / VideoToolbox 编码失败 / TCP 端口占用）——**5902 连不上时先看这里**
+- `capturing`：IOMobileFramebuffer 采集已启动，拿到 `width×height`
+- `listening`：TCP 端口已监听，等待客户端
+- `streaming`：正在推流，`frames` 每 60 帧更新一次，可据此算实时 fps
+
+iOS 控制面板 App（`ios-panel/`）读这个文件 + 读 `trolldaemon.log` + 探测 5902 端口，就能显示完整状态并一键启停。
 
 ---
 

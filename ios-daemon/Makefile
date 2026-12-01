@@ -13,7 +13,8 @@ trolldaemon_FILES = \
     src/TLCapture+ReplayKit.m \
     src/TLVideoEncoder.m \
     src/TLTCPServer.m \
-    src/TLIOMobileFramebuffer.m
+    src/TLIOMobileFramebuffer.m \
+    src/TLStatus.m
 
 trolldaemon_FRAMEWORKS = Foundation CoreVideo CoreMedia VideoToolbox IOSurface QuartzCore UIKit ReplayKit
 trolldaemon_PRIVATE_FRAMEWORKS =
@@ -33,10 +34,9 @@ after-install::
 	install.exec "launchctl bootout system /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist 2>/dev/null || true"
 	install.exec "launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist"
 
-# 安装额外文件到 deb
-package:
-	$(ECHO_NOTHING)echo "请在 theos 布局目录 layout/ 中放置以下文件（见 README）："$(ECHO_END)
-	$(ECHO_NOTHING)echo "  layout/var/jb/usr/bin/trolldaemon"$(ECHO_END)
-	$(ECHO_NOTHING)echo "  layout/var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist"$(ECHO_END)
+# 注意：本 Makefile 依赖 layout/ 目录提供 plist/postinst/prerm。
+# 仓库未附带 layout/，直接 `make package` 不会产出含自启配置的完整 deb。
+# 请先按 README §3「方案 B：theos 出 deb」补齐 layout/，或改用推荐路径
+# （build.sh + ldid + package.sh，见 README §3 方案 A / CI-BUILD.md）。
 
 include $(THEOS_MAKE_PATH)/aggregate.mk

@@ -1,0 +1,9 @@
+Package: com.trolllink.panel
+Name: TrollLink Panel
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Depends: firmware (>= 15.0)
+Maintainer: TrollLink
+Description: On-device control panel for TrollLink video daemon (start/stop/config/log, rootless).
+Section: Utilities
+Priority: optional

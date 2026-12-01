@@ -1,4 +1,4 @@
-name: Build TrollLink Video Daemon (rootless iOS)
+name: Build TrollLink iOS (daemon + panel)
 
 on:
   workflow_dispatch:
@@ -21,7 +21,6 @@ jobs:
           sw_vers
           xcodebuild -version
           xcrun -sdk iphoneos --show-sdk-path
-          which clang || true
 
       - name: Install packaging tools
         run: brew install ldid dpkg
@@ -32,26 +31,29 @@ jobs:
           set -e
           chmod +x build.sh package.sh
           ./build.sh
+          ldid -Sentitlements.plist build/trolldaemon
+          ./package.sh build/trolldaemon
 
-      - name: Sign with ldid (rootless entitlements)
-        working-directory: ios-daemon
-        run: ldid -Sentitlements.plist build/trolldaemon
-
-      - name: Package rootless deb
-        working-directory: ios-daemon
-        run: ./package.sh build/trolldaemon
+      - name: Build panel App (UIKit, arm64)
+        working-directory: ios-panel
+        run: |
+          set -e
+          chmod +x build-panel.sh package-panel.sh
+          ./build-panel.sh
+          ./package-panel.sh build/TrollLinkPanel
 
       - name: Collect artifacts
         run: |
           set -e
           mkdir -p out
           cp ios-daemon/*.deb out/
+          cp ios-panel/*.deb out/
           ls -la out
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: trolldaemon-rootless-deb
+          name: trolllink-ios-debs
           path: out/*.deb
           if-no-files-found: error
 

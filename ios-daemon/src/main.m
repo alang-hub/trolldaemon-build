@@ -7,6 +7,7 @@
 #import "TLVideoEncoder.h"
 #import "TLTCPServer.h"
 #import "TLProtocol.h"
+#import "TLStatus.h"
 
 /// trolldaemon 主入口：采集 -> VideoToolbox 编码 -> TCP Annex-B 推流。
 /// 触控由 TrollVNC 负责，不在本进程内。
@@ -17,6 +18,7 @@
 @property (nonatomic, strong) TLTCPServer *server;
 @property (nonatomic, assign) NSUInteger actualWidth;
 @property (nonatomic, assign) NSUInteger actualHeight;
+@property (nonatomic, assign) NSUInteger frameCount;   // 本 delegate 自己计数，避免访问 capture 私有属性
 @end
 
 @implementation AppDelegate
@@ -25,6 +27,15 @@
 - (void)capture:(TLCapture *)capture didOutputPixelBuffer:(CVPixelBufferRef)pixelBuffer {
     if (self.encoder) {
         [self.encoder encodePixelBuffer:pixelBuffer];
+        // 每 60 帧更新一次状态文件的帧数，面板可算实时 fps（低开销）。
+        NSUInteger f = ++self.frameCount;
+        if (f % 60 == 0) {
+            TLConfig *cfg = [TLConfig sharedConfig];
+            [[TLStatus shared] setStage:@"streaming"
+                detail:[NSString stringWithFormat:@"采集中 %lu 帧", (unsigned long)f]
+                width:self.actualWidth height:self.actualHeight fps:cfg.fps frames:f
+                clients:0 port:cfg.port];
+        }
     }
 }
 
@@ -32,22 +43,30 @@
 - (BOOL)run {
     TLConfig *cfg = [TLConfig sharedConfig];
 
+    // 0) 状态文件：starting
+    [[TLStatus shared] setStage:@"starting" detail:@"初始化中" width:0 height:0 fps:cfg.fps frames:0 clients:0 port:cfg.port];
+
     // 1) 采集
     self.capture = [[TLCapture alloc] init];
     NSError *capErr = nil;
     if (![self.capture startWithError:&capErr]) {
         TLError(@"采集启动失败: %@", capErr);
+        [[TLStatus shared] error:[NSString stringWithFormat:@"采集启动失败: %@", capErr.localizedDescription ?: @"未知"]];
         return NO;
     }
     self.actualWidth  = self.capture.width;
     self.actualHeight = self.capture.height;
     TLLog(@"实际采集分辨率: %lux%lu", (unsigned long)self.actualWidth, (unsigned long)self.actualHeight);
+    [[TLStatus shared] setStage:@"capturing"
+        detail:[NSString stringWithFormat:@"已采集 %lux%lu", (unsigned long)self.actualWidth, (unsigned long)self.actualHeight]
+        width:self.actualWidth height:self.actualHeight fps:cfg.fps frames:0 clients:0 port:cfg.port];
 
     // 2) 编码器（用实际采集尺寸；配置里指定分辨率时未来可在采集层缩放）
     self.encoder = [[TLVideoEncoder alloc] initWithWidth:self.actualWidth height:self.actualHeight];
     NSError *encErr = nil;
     if (![self.encoder startWithError:&encErr]) {
         TLError(@"编码器启动失败: %@", encErr);
+        [[TLStatus shared] error:[NSString stringWithFormat:@"VideoToolbox 编码启动失败: %@", encErr.localizedDescription ?: @"未知"]];
         return NO;
     }
     self.capture.delegate = self;
@@ -58,6 +77,7 @@
     NSError *srvErr = nil;
     if (![self.server startWithError:&srvErr]) {
         TLError(@"TCP server 启动失败: %@", srvErr);
+        [[TLStatus shared] error:[NSString stringWithFormat:@"TCP %u 监听失败: %@", cfg.port, srvErr.localizedDescription ?: @"未知"]];
         return NO;
     }
     self.encoder.delegate = self.server;
@@ -65,6 +85,9 @@
     [self.server setEncoder:self.encoder];
 
     TLLog(@"trolldaemon 就绪；等待客户端连接 TCP %u", cfg.port);
+    [[TLStatus shared] setStage:@"listening"
+        detail:[NSString stringWithFormat:@"等待客户端 TCP %u", cfg.port]
+        width:self.actualWidth height:self.actualHeight fps:cfg.fps frames:0 clients:0 port:cfg.port];
     return YES;
 }
 
