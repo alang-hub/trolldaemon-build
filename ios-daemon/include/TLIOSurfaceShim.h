@@ -1,26 +1,22 @@
 #ifndef TL_IOSURFACE_SHIM_H
 #define TL_IOSURFACE_SHIM_H
 
-// 自包含的 IOSurface 最小声明。
-// iOS SDK 里没有 <IOSurface/IOSurface.h>（那是 macOS 的路径），
-// 这里只声明本工程用到的类型与函数，链接期由 -framework IOSurface 提供符号。
-// 这样编译不依赖 iOS SDK 内 IOSurface 头文件的具体放置路径。
+// iOS SDK 里 IOSurface 头文件没有 macOS 的 <IOSurface/IOSurface.h> 这个汇总头。
+// 需要什么就按可用的头引入：IOSurfaceRef.h 提供类型，IOSurfaceAPI.h 提供函数原型。
+// 用 __has_include 保护，兼容不同 Xcode/iOS SDK 版本。
 
-#include <stddef.h>
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef struct IOSurface *IOSurfaceRef;
-
-size_t IOSurfaceGetWidth(IOSurfaceRef buffer);
-size_t IOSurfaceGetHeight(IOSurfaceRef buffer);
-uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef buffer);
-
-#ifdef __cplusplus
-}
+#if __has_include(<IOSurface/IOSurface.h>)
+  #import <IOSurface/IOSurface.h>
+#else
+  #if __has_include(<IOSurface/IOSurfaceRef.h>)
+    #import <IOSurface/IOSurfaceRef.h>
+  #endif
+  #if __has_include(<IOSurface/IOSurfaceAPI.h>)
+    #import <IOSurface/IOSurfaceAPI.h>
+  #endif
+  #if __has_include(<IOSurface/IOSurfaceTypes.h>)
+    #import <IOSurface/IOSurfaceTypes.h>
+  #endif
 #endif
 
 #endif // TL_IOSURFACE_SHIM_H
