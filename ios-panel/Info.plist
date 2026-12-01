@@ -22,10 +22,8 @@
     <true/>
     <key>MinimumOSVersion</key>
     <string>15.0</string>
-    <key>UILaunchStoryboardName</key>
-    <string></string>
-    <key>UIMainStoryboardFile</key>
-    <string></string>
+    <key>UILaunchScreen</key>
+    <dict/>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
@@ -52,6 +50,16 @@
         <string>UIInterfaceOrientationPortrait</string>
     </array>
     <key>CFBundleIconFile</key>
-    <string>AppIcon.png</string>
+    <string>Icon.png</string>
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>Icon.png</string>
+            </array>
+        </dict>
+    </dict>
 </dict>
 </plist>

@@ -22,7 +22,9 @@ mkdir -p "$PKG/var/jb/Applications"
 cp "$BIN" "$APPDIR/TrollLinkPanel"
 cp Info.plist "$APPDIR/Info.plist"
 mkdir -p "$APPDIR/Resources"
-cp Resources/AppIcon.png "$APPDIR/AppIcon.png"
+# rootless SpringBoard 认约定名 Icon.png；两种都放确保图标显示
+cp Resources/AppIcon.png "$APPDIR/Icon.png"
+cp Resources/AppIcon.png "$APPDIR/Resources/Icon.png"
 
 # ---- ldid 假签（越狱用）+ setuid root ----
 # 注意顺序：先签名（ldid 只改 Mach-O 代码目录），再改权限位（不动代码哈希）。
