@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreVideo/CoreVideo.h>
-#import <IOSurface/IOSurface.h>
+// iOS SDK 无 <IOSurface/IOSurface.h>（macOS 路径），用自包含最小声明替代。
+#import "TLIOSurfaceShim.h"
 
 /// 私有框架 IOMobileFramebuffer 的运行时封装。
 /// 编译期不链接任何私有 framework，全部 dlopen/dlsym 解析，降低对私有头文件的依赖。
