@@ -190,6 +190,57 @@ launchctl bootout system/com.trolllink.videodaemon        # 停止
 - [ ] 锁屏、横竖屏、切换 App 的行为符合预期
 - [ ] launchd 开机自启与崩溃重启
 
+### 装机前代码审查 · 真机确认项（静态审查无法定论，必须上机实测）
+
+> 以下项目已做静态审查；能确定性修复的已在源码中改掉，剩余项依赖 iOS 17.3.1
+> 真机运行时行为，装机后请按序确认。日志位置 `/var/jb/var/log/trolldaemon.log`。
+
+1. **`IOMobileFramebufferGetLayerDefaultSurface` 符号名与参数签名**
+   `src/TLIOMobileFramebuffer.m` 中函数指针签名为
+   `IOReturn (*)(IOMobileFramebufferRef, int surfaceIndex, IOSurfaceRef *)`（surfaceIndex 传 0）。
+   这是公开研究的通行签名，但 iOS 17 私有符号可能改名/改参。以 `TLIOFB_LastError()` 与
+   日志中 `dlsym ... 未找到` / `GetLayerDefaultSurface 失败 (ret=...)` 判断。
+   若 dlsym 失败：用 `nm -gU` / `DYLD_INSERT_LIBRARIES` 在真机上导出该框架实际符号表再修正。
+
+2. **`dlopen` 路径优先级（已改）**
+   代码现按 `IOMobileFramebuffer` → `IOMobileFramebuffer.framework/IOMobileFramebuffer`
+   → `/System/Library/PrivateFrameworks/...` → `/var/jb/System/Library/PrivateFrameworks/...`
+   顺序尝试。iOS 15+ 私有框架在 dyld shared cache，纯框架名通常最可靠。
+   真机确认第一条即成功；若只有绝对路径成功，记录实际生效项。
+
+3. **IOSurface pixelFormat 是否被 VideoToolbox 接受**
+   `CVPixelBufferCreateWithIOSurface` 成功 ≠ 能编码。IOMobileFramebuffer 的 surface 常见为
+   `kCVPixelFormatType_32BGRA`（'BGRA'），VideoToolbox 通常接受；但部分设备/版本返回私有
+   fourcc，编码会返回 `kVTVideoEncoderNotAvailable` / -12911 等。
+   日志 `"采集: framebuffer surface ... pixelFormat=0x..."` 会打印实际格式。
+   若编码失败且格式非 BGRA/I420/NV12：需加 pixel format 转换（零拷贝不可行，改用
+   `CVPixelBufferCreate` + `vImage`/`Accelerate` 拷贝），当前版本未实现，属已知边界。
+
+4. **`SO_SNDTIMEO` 与慢客户端（已缓解）**
+   `src/TLTCPServer.m` 已加 2 秒发送超时并统一用 `NSLock` 串行化 fd 访问，避免慢客户端
+   无限阻塞编码回调线程。真机用 `nc <ip> 5902 > /dev/null` 不读数据模拟慢客户端，
+   观察编码日志是否持续打印 `编码 N 帧`（应持续，不应卡住）。
+
+5. **DataRateLimits 单位（已修）**
+   已把 `cfg.bitrate`（bit/s）换算为 bytes/s 再传给 `kVTCompressionPropertyKey_DataRateLimits`。
+   真机观察码率是否接近配置的 12 Mbps（可用 `nc ... | wc -c` 对 10 秒采样粗测）。
+
+6. **entitlements 是否足够**
+   `entitlements.plist` 给了 `platform-application` + `com.apple.private.security.no-sandbox`
+   + ScreenCapture TCC。若真机报 `dlopen ... not allowed` 或 `VTCompressionSessionCreate` 权限错，
+   需补 `com.apple.private.IOMobileFramebuffer.*` / `com.apple.private.videotoolbox.*` 等私有 entitlement
+   （具体键名需从真机崩溃日志 / `log stream` 的错误码推断）。
+
+7. **SIGTERM / SIGINT**
+   `main.m` 用 GCD signal source 监听 SIGTERM 优雅退出，SIGINT 显式忽略（launchd 场景无需响应
+   Ctrl-C，进程由 KeepAlive 托管）。真机执行 `launchctl kickstart -k system/com.trolllink.videodaemon`
+   确认能干净退出并重启（日志出现 `收到 SIGTERM，退出`）。
+
+8. **shutdown 时序（残余低概率风险）**
+   `main.m shutdown` 先停采集再停编码；若 captureQueue 上有 in-flight 帧恰好在 encoder stop 之后
+   调用 `encodePixelBuffer`，会读到已 `running=NO` 的 encoder 并安全返回（有 running 检查）。
+   真机反复 kickstart 20 次，确认无偶发崩溃。
+
 ---
 
 ## 8. 与现有 TrollLink 的关系

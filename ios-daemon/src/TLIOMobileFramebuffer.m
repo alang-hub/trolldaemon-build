@@ -17,11 +17,14 @@ static const char *gLastError = "not loaded";
 BOOL TLIOFB_Load(void) {
     if (gIOFBHandle && gGetMainDisplay && gGetDefaultSurface) return YES;
 
-    // rootless 路径：越狱设备私有框架在 /System/Library/PrivateFrameworks，
-    // dlopen 相对路径即可（系统已索引），失败再尝试绝对路径。
+    // iOS 15+（含 rootless）私有框架位于 dyld shared cache，完整路径通常仍能
+    // dlopen 成功；但不同越狱环境缓存索引行为有差异，按"最可能成功"排序多试
+    // 几种写法：纯框架名（dyld 按名字查 cache）→ 相对 framework 路径 → 绝对路径。
     const char *paths[] = {
-        "/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer",
+        "IOMobileFramebuffer",
         "IOMobileFramebuffer.framework/IOMobileFramebuffer",
+        "/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer",
+        "/var/jb/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer",
         NULL
     };
     for (int i = 0; paths[i]; i++) {

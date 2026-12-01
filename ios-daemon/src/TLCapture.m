@@ -12,8 +12,10 @@
 @interface TLCapture ()
 @property (nonatomic, strong) dispatch_source_t timer;
 @property (nonatomic, strong) dispatch_queue_t captureQueue;
-@property (nonatomic, assign) IOSurfaceRef surface;   // retained
+@property (nonatomic, assign) IOSurfaceRef surface;   // retained (owned: CFRelease in stop)
 @property (nonatomic, assign) NSUInteger frameCount;
+/// 保护 running / surface 的跨线程访问（captureQueue 读，main/SIGTERM 写）。
+@property (nonatomic, strong) NSLock *stateLock;
 @end
 
 @implementation TLCapture
@@ -22,6 +24,7 @@
     self = [super init];
     if (self) {
         _captureQueue = dispatch_queue_create("com.trolllink.capture", DISPATCH_QUEUE_SERIAL);
+        _stateLock = [[NSLock alloc] init];
     }
     return self;
 }
@@ -42,7 +45,9 @@
             userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithUTF8String:TLIOFB_LastError()]}];
         return NO;
     }
-    self.surface = srf; // retain
+    // assign 属性不 retain；srf 本身是 GetLayerDefaultSurface 返回的 +1 引用，
+    // 由本对象在 stop/dealloc 中 CFRelease 配平（见头文件 Copy 语义说明）。
+    self.surface = srf;
 
     size_t w = IOSurfaceGetWidth(srf);
     size_t h = IOSurfaceGetHeight(srf);
@@ -60,7 +65,13 @@
 
 - (void)startTimer {
     TLConfig *cfg = [TLConfig sharedConfig];
-    uint64_t interval = NSEC_PER_SEC / cfg.fps;
+    // 防御性钳制：cfg.fps 正常由 parseArguments 保证非 0，但命令行传负数会
+    // 经 (NSUInteger)[@"-1" integerValue] 变成一个巨大值，导致 interval == 0
+    // （定时器会以 0 间隔疯狂触发，打满 CPU）。这里把它钳制到 [1, 240]。
+    uint64_t fps = cfg.fps;
+    if (fps == 0 || fps > 240) fps = 60;
+    uint64_t interval = NSEC_PER_SEC / fps;
+    if (interval == 0) interval = 1;
     dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _captureQueue);
     dispatch_source_set_timer(t,
         dispatch_time(DISPATCH_TIME_NOW, 0),
@@ -75,15 +86,25 @@
 }
 
 - (void)tickFramebuffer {
-    if (!self.running || !self.surface) return;
-
-    CVPixelBufferRef pb = TLIOFB_CreatePixelBufferFromSurface(self.surface);
-    if (pb) {
-        id<TLCaptureDelegate> d = self.delegate;
-        if (d) [d capture:self didOutputPixelBuffer:pb];
-        CVPixelBufferRelease(pb);
-        self.frameCount++;
+    // 在锁内读取 surface 并创建 CVPixelBuffer：CVPixelBuffer 创建成功后会
+    // 自己持有底层 IOSurface，所以把 delegate 回调放到锁外是安全的，且避免
+    // 在持锁期间做编码/网络等慢操作。stop 会先置空并解锁后才 CFRelease，
+    // 因此这里绝不会拿到一个正在被释放的 surface（UAF）。
+    IOSurfaceRef srf = NULL;
+    [_stateLock lock];
+    if (self.running && self.surface) {
+        srf = self.surface;
+        CVPixelBufferRef pb = TLIOFB_CreatePixelBufferFromSurface(srf);
+        [_stateLock unlock];
+        if (pb) {
+            id<TLCaptureDelegate> d = self.delegate;
+            if (d) [d capture:self didOutputPixelBuffer:pb];
+            CVPixelBufferRelease(pb);
+            self.frameCount++;
+        }
+        return;
     }
+    [_stateLock unlock];
 }
 
 - (void)requestKeyframe {
@@ -91,15 +112,22 @@
 }
 
 - (void)stop {
+    // 先在锁内把 surface 摘下并置空，解锁后再释放；配合 tickFramebuffer 的
+    // 锁内读取，保证不会有并发 tick 在 CFRelease 之后仍持有该 IOSurface。
+    IOSurfaceRef toRelease = NULL;
+    [_stateLock lock];
     self.running = NO;
+    if (self.surface) {
+        toRelease = self.surface;
+        self.surface = NULL;
+    }
+    [_stateLock unlock];
+
     if (self.timer) {
         dispatch_source_cancel(self.timer);
         self.timer = nil;
     }
-    if (self.surface) {
-        CFRelease(self.surface);
-        self.surface = NULL;
-    }
+    if (toRelease) CFRelease(toRelease);
     TLLog(@"采集停止");
 }
 

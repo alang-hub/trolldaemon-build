@@ -13,6 +13,9 @@
 @property (nonatomic, assign) NSUInteger encodedFrames;
 @property (nonatomic, assign) NSUInteger keyframes;
 @property (nonatomic, assign) BOOL forceKeyframeNext;
+/// PTS 计数器：只在 encodePixelBuffer（采集队列，单线程）里递增，避免与
+/// 编码回调线程读写的 encodedFrames 竞争导致时间戳重复/跳跃。
+@property (nonatomic, assign) NSUInteger ptsCounter;
 @end
 
 static const uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
@@ -177,8 +180,11 @@ static void TLCompressionOutputCallback(
     // 限制关键帧间隔（秒）
     VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
         (__bridge CFNumberRef)@(cfg.keyframeInterval));
-    // 数据率限制：峰值 = 平均 * 1.5，窗口 1 秒，避免突发拥塞
-    NSArray *rateLimit = @[ @(cfg.bitrate * 1.5), @(1) ];
+    // 数据率限制：kVTCompressionPropertyKey_DataRateLimits 的单位是 **字节/秒**，
+    // 而 cfg.bitrate 是 **比特/秒**。必须 /8 换算，否则传入值被放大 8 倍，等于
+    // 没有限速（真机突发码率可能冲高、TCP 端堆积）。峰值 = 平均 * 1.5，窗口 1 秒。
+    uint64_t bytesPerSec = (uint64_t)(cfg.bitrate / 8 * 1.5);
+    NSArray *rateLimit = @[ @(bytesPerSec), @(1) ];
     VTSessionSetProperty(_session, kVTCompressionPropertyKey_DataRateLimits,
         (__bridge CFArrayRef)rateLimit);
 
@@ -197,8 +203,13 @@ static void TLCompressionOutputCallback(
 - (void)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer {
     if (!self.running || !_session || !pixelBuffer) return;
 
-    CMTime pts = CMTimeMake(self.encodedFrames, (int32_t)[TLConfig sharedConfig].fps);
-    CMTime dur = CMTimeMake(1, (int32_t)[TLConfig sharedConfig].fps);
+    // 用本队列独占的 ptsCounter 生成时间戳；不要用编码回调线程也在写的
+    // encodedFrames，否则两条线程竞争会让 PTS 重复或倒退。
+    NSUInteger cfgFps = [TLConfig sharedConfig].fps;
+    if (cfgFps == 0 || cfgFps > 1000) cfgFps = 60;
+    NSUInteger ptsValue = self.ptsCounter++;
+    CMTime pts = CMTimeMake((int64_t)ptsValue, (int32_t)cfgFps);
+    CMTime dur = CMTimeMake(1, (int32_t)cfgFps);
     VTEncodeInfoFlags flags = 0;
     CFDictionaryRef frameProps = NULL;
     if (self.forceKeyframeNext) {
