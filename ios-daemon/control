@@ -1,0 +1,9 @@
+Package: com.trolllink.videodaemon
+Name: TrollLink Video Daemon
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Depends: firmware (>= 15.0)
+Maintainer: TrollLink
+Description: iOS screen capture daemon - VideoToolbox H.264 -> TCP Annex-B stream for TrollLink desktop (rootless).
+Section: Utilities
+Priority: optional

@@ -1,0 +1,6 @@
+#!/bin/bash
+# 卸载前停止服务（rootless）
+PLIST=/var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+launchctl bootout system "$PLIST" 2>/dev/null || true
+killall -9 trolldaemon 2>/dev/null || true
+exit 0

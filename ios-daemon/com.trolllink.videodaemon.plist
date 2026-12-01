@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.trolllink.videodaemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/var/jb/usr/bin/trolldaemon</string>
+        <string>--port</string>
+        <string>5902</string>
+        <string>--fps</string>
+        <string>60</string>
+        <string>--bitrate</string>
+        <string>12000000</string>
+        <string>--keyframe-interval</string>
+        <string>1.0</string>
+        <string>--capture</string>
+        <string>framebuffer</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>UserName</key>
+    <string>root</string>
+    <key>StandardOutPath</key>
+    <string>/var/jb/var/log/trolldaemon.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/jb/var/log/trolldaemon.log</string>
+</dict>
+</plist>

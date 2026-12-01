@@ -1,0 +1,14 @@
+#!/bin/bash
+# 安装后注册 launchd 开机自启（rootless: /var/jb）
+
+PLIST=/var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+
+# 先卸载旧的（若存在）
+launchctl bootout system "$PLIST" 2>/dev/null || true
+
+# 注册并启动
+launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load "$PLIST" 2>/dev/null || true
+
+echo "trolldaemon 已安装；服务已注册开机自启。"
+echo "查看日志: tail -f /var/jb/var/log/trolldaemon.log"
+exit 0

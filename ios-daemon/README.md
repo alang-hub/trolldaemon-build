@@ -1,0 +1,199 @@
+# trolldaemon — iOS 版 scrcpy 服务端（投屏视频侧）
+
+把 iPhone 屏幕用 **VideoToolbox 硬件 H.264 编码**，通过 TCP 推裸 Annex-B 流给电脑端解码显示。60fps + 原始清晰度，绕开 TrollVNC 的 Tight 软件编码瓶颈。
+
+触控仍走 TrollVNC（端口 5901），本项目只负责**视频**，两者并行互不干扰。
+
+- 目标设备：iPhone，iOS 17.3.1，**relaxin / Dopamine rootless 越狱**（文件根 `/var/jb`）。
+- 安装路径：`/var/jb/usr/bin/trolldaemon`。
+- 默认监听 TCP **5902**，协议见 [PROTOCOL.md](PROTOCOL.md)。
+
+> 本机 Windows 无 Xcode/clang/swift/rust/go，**不在此处编译**。本目录是完整源码 + 编译/打包脚本，在 Mac 上编译后安装到手机。
+
+---
+
+## 1. 目录结构
+
+```
+ios-daemon/
+├── README.md                       本文件
+├── PROTOCOL.md                     流协议规范（电脑端实现依据）
+├── Makefile                        theos 构建（推荐，直接出 rootless deb）
+├── build.sh                        clang + iOS SDK 直接编译（快速路径）
+├── package.sh                      手动 dpkg-deb 打包（build.sh 之后用）
+├── control                         deb 元数据（theos / package.sh 共用）
+├── entitlements.plist              ldid 签名用权限
+├── com.trolllink.videodaemon.plist launchd 开机自启配置
+├── postinst                        安装后注册 launchd 的脚本
+├── prerm                           卸载前停止服务
+├── include/
+│   ├── TLConfig.h
+│   ├── TLLog.h
+│   ├── TLProtocol.h
+│   ├── TLCapture.h
+│   ├── TLVideoEncoder.h
+│   ├── TLTCPServer.h
+│   └── TLIOMobileFramebuffer.h     私有 API 的 dlsym 封装（无私有头文件依赖）
+└── src/
+    ├── main.m
+    ├── TLConfig.m
+    ├── TLLog.m
+    ├── TLProtocol.m
+    ├── TLCapture.m                 主采集：IOMobileFramebuffer + IOSurface
+    ├── TLCapture+ReplayKit.m       备选采集：ReplayKit（daemon 中受限，见 §7）
+    ├── TLVideoEncoder.m            VideoToolbox 硬编码 + AVCC→Annex-B
+    └── TLTCPServer.m               TCP 监听与推流
+```
+
+---
+
+## 2. 采集方案选择及理由
+
+**主方案：IOMobileFramebuffer + IOSurface（零拷贝）**
+
+- `IOMobileFramebufferGetLayerDefaultSurface()` 拿到屏幕的 `IOSurfaceRef`，`CVPixelBufferCreateWithIOSurface()` 包成 `CVPixelBuffer`，直接喂给 VideoToolbox。
+- 全程不经过 UIKit、不需要 App 前台、不需要 `RPScreenRecorder` 的用户授权弹窗，**适合 rootless 开机自启的后台 daemon**。
+- 私有符号通过 `dlopen/dlsym` 运行时解析，编译期只依赖公开 SDK 的 Foundation/VideoToolbox/CoreMedia/CoreVideo，**不需要私有 framework 头文件**。
+
+**备选方案：ReplayKit（RPScreenRecorder）**
+
+- 公开 API，但在无 UI 的 daemon 里基本不可用：`RPScreenRecorder` 需要前台 App 上下文与用户 consent，锁屏/后台会被系统暂停，且会弹出系统录制指示。
+- 代码里保留 `TLCapture+ReplayKit.m` 作为可切换后端，启动参数 `--capture replaykit` 启用。默认 `framebuffer`。
+- 诚实标注：**ReplayKit 后端在本场景（无 UI daemon）大概率无法后台采集，需在真机验证；framebuffer 后端为主推方案。**
+
+---
+
+## 3. 在 Mac 上编译
+
+### 前置依赖（二选一）
+
+- **方案 A（推荐）**：安装 [theos](https://github.com/theos/theos)，并设置 `$THEOS`。theos 会处理 rootless 打包与私有框架路径。
+- **方案 B**：Xcode + iOS SDK（有公开 SDK 即可，因为私有 API 走 dlsym），另需 `ldid`（签名）、`dpkg-deb`（打包）。
+
+### 方案 A：theos 一键出 deb（推荐）
+
+```bash
+cd ios-daemon
+export THEOS=~/theos                 # 指向你的 theos 目录
+make clean
+make package THEOS_PACKAGE_SCHEME=rootless
+# 产物：packages/com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
+```
+
+### 方案 B：clang 直接编译 + 手动打包
+
+```bash
+cd ios-daemon
+# 1) 修改 build.sh 顶部的 SDK / 工具链路径（按你本机 Xcode 位置）
+./build.sh
+#   产出 build/trolldaemon（arm64 Mach-O）
+
+# 2) ldid 签名（rootless 下私有框架访问需要 platform-application 等）
+ldid -Sentitlements.plist build/trolldaemon
+
+# 3) 打包 deb
+./package.sh build/trolldaemon
+#   产出 com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
+```
+
+> build.sh 使用 `xcrun -sdk iphoneos clang`，需要 Xcode 命令行工具。若你没有越狱 SDK，公开 iOS SDK 足够（私有 API 走 dlsym）；若链接 `IOSurface` 报缺失，改用 theos 方案 A。
+
+---
+
+## 4. 安装到 relaxin rootless 设备
+
+手机需已安装 OpenSSH / NewTerm，且知道 root 密码（rootless 默认 `alpine`）。
+
+```bash
+# 1) 传 deb
+scp com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb root@<手机IP>:~/ 
+
+# 2) 手机上安装
+ssh root@<手机IP>
+dpkg -i ~/com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
+# dpkg 的 postinst 会自动注册 launchd 并启动
+```
+
+手动安装（不用 deb）时：
+
+```bash
+scp build/trolldaemon root@<手机IP>:/var/jb/usr/bin/trolldaemon
+ssh root@<手机IP>
+chmod 755 /var/jb/usr/bin/trolldaemon
+ldid -S /var/jb/usr/bin/trolldaemon          # 若打包前已签可跳过
+cp com.trolllink.videodaemon.plist /var/jb/Library/LaunchDaemons/
+chown root:wheel /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+chmod 644 /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+```
+
+注意 rootless 路径：所有落地文件都在 `/var/jb` 下，plist 里 ProgramArguments 也是 `/var/jb/usr/bin/trolldaemon`。
+
+---
+
+## 5. 启动 / 停止 / 参数
+
+```bash
+# 前台直接运行（调试用，看日志）
+/var/jb/usr/bin/trolldaemon --port 5902 --fps 60 --bitrate 12000000
+
+# launchd 托管（开机自启，deb 安装后自动完成）
+launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+launchctl kickstart -k system/com.trolllink.videodaemon   # 重启
+launchctl bootout system/com.trolllink.videodaemon        # 停止
+
+# 进程日志
+# stdout/stderr 由 launchd 写到 /var/jb/var/log/trolldaemon.log
+```
+
+参数（全部可选）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--width N` / `--height N` | 0（原生） | 声明用；framebuffer 后端当前直出 IOSurface 原生分辨率（缩放钩子保留未启用），0 表示设备原生 |
+| `--fps N` | 60 | 目标帧率 |
+| `--port N` | 5902 | TCP 监听端口 |
+| `--bitrate N` | 12000000 | 目标码率 bps |
+| `--keyframe-interval SEC` | 1.0 | IDR 关键帧间隔（秒） |
+| `--capture framebuffer\|replaykit` | framebuffer | 采集后端 |
+| `--verbose` | 关 | 打开调试日志 |
+
+电脑端连接：`nc <手机IP> 5902` 或按 [PROTOCOL.md](PROTOCOL.md) 自写客户端。
+
+---
+
+## 6. 权限注意事项
+
+- rootless 下私有框架（`IOMobileFramebuffer`）通常要求进程带 `platform-application` entitlement，并用 `ldid`（非 Apple 官方签名）签。entitlements.plist 已给出常用组合。
+- daemon 以 root 运行（launchd `User: root`），才能读取 framebuffer surface。
+- 若 `launchctl` 报权限错，先 `launchctl bootout` 再 `bootstrap`，或 `killall -9 trolldaemon` 后重启。
+- 手机与电脑须在同一局域网；防火墙放行 5902。
+
+---
+
+## 7. 已知限制（务必在真机验证）
+
+1. **ReplayKit 后端**：在无 UI 的 daemon 里大概率无法后台采集、锁屏会被暂停、需要用户 consent；主推 framebuffer 后端。
+2. **锁屏 / 密码键盘 / Face ID**：IOSurface 通常拿不到安全界面的像素（可能黑屏或停留在锁屏前的画面），这是系统边界。
+3. **iOS 17 私有框架变化**：`IOMobileFramebufferGetLayerDefaultSurface` 在部分 iOS 17 版本上行为可能变化，需在真机确认 surface 有效、格式可被 VideoToolbox 接受（BGRA/NV12）。
+4. **横竖屏切换**：分辨率变化时 SPS/PPS 会更新，客户端需处理 SPS/PPS 变化（PROTOCOL.md §3 已说明）。Service 端若切换失败可强制固定分辨率启动。
+5. **编码延迟**：VideoToolbox 已设 `AllowFrameReordering=false` + `RealTime` + 无 B 帧，实际延迟与设备负载相关。
+6. **同时投屏**：TrollVNC 与本项目可并行（不同端口）；但两者若都读 framebuffer 可能有资源竞争，需真机确认。
+7. **编码色彩**：部分设备 IOSurface 是 `kCVPixelFormatType_32BGRA`，VideoToolbox 需确认可用；若失败，build.sh 里可切到 `420v` 并加转换（源码已留转换钩子）。
+
+### 真机验证清单
+
+- [ ] `dlopen` 私有框架成功、`IOSurfaceRef` 非空、宽高正确
+- [ ] `CVPixelBufferCreateWithIOSurface` 成功且 VideoToolbox 编码无错误
+- [ ] 电脑端按 PROTOCOL.md 能从第一个 IDR 正常解码
+- [ ] 60fps 下 CPU/温度可接受
+- [ ] 锁屏、横竖屏、切换 App 的行为符合预期
+- [ ] launchd 开机自启与崩溃重启
+
+---
+
+## 8. 与现有 TrollLink 的关系
+
+- 视频：本 daemon → TCP 5902 → 电脑端新的 H.264 解码显示模块。
+- 触控：继续走 TrollVNC → TCP 5901 → 现有 noVNC 控制通道。
+- 两条通道独立，电脑端 UI 可把视频窗口和控制叠加在一起（后续集成）。
