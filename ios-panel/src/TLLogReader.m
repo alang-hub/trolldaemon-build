@@ -9,7 +9,7 @@ static NSString * const kLogPath = @"/var/jb/var/log/trolldaemon.log";
 + (NSString *)readLastLines:(NSUInteger)maxLines {
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:kLogPath]) {
-        return @"(日志文件不存在：daemon 可能从未启动过，或日志路径不同)\n路径: " kLogPath;
+        return [NSString stringWithFormat:@"(日志文件不存在：daemon 可能从未启动过，或日志路径不同)\n路径: %@", kLogPath];
     }
     NSError *err = nil;
     NSString *content = [NSString stringWithContentsOfFile:kLogPath
