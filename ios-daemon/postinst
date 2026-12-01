@@ -2,13 +2,21 @@
 # 安装后注册 launchd 开机自启（rootless: /var/jb）
 
 PLIST=/var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
+LABEL=system/com.trolllink.videodaemon
 
-# 先卸载旧的（若存在）
+# 先卸载旧的（若存在）；这里失败可忽略（可能本就没注册）
 launchctl bootout system "$PLIST" 2>/dev/null || true
 
-# 注册并启动
-launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load "$PLIST" 2>/dev/null || true
+# 注册并启动：不吞错误，失败必须让安装者看到，并以非 0 退出。
+if launchctl bootstrap system "$PLIST"; then
+    echo "trolldaemon 服务注册成功（$LABEL）。"
+    echo "查看日志: tail -f /var/jb/var/log/trolldaemon.log"
+    exit 0
+fi
 
-echo "trolldaemon 已安装；服务已注册开机自启。"
-echo "查看日志: tail -f /var/jb/var/log/trolldaemon.log"
-exit 0
+# bootstrap 失败：打印诊断信息，明确告知未自启，退出 1 让 dpkg 报告安装异常。
+echo "ERROR: launchctl bootstrap 失败，trolldaemon 未注册开机自启！" >&2
+echo "请手动排查：" >&2
+echo "  launchctl bootstrap system $PLIST" >&2
+echo "  查看日志: cat /var/jb/var/log/trolldaemon.log" >&2
+exit 1

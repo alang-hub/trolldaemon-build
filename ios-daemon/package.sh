@@ -24,7 +24,11 @@ install -m 755 "$BIN" "$PKG/var/jb/usr/bin/trolldaemon"
 install -m 644 com.trolllink.videodaemon.plist \
     "$PKG/var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist"
 
+# 关键：Mac 上构建的文件属主是本地用户（如 501:20）。若原样打进 deb，
+# launchd 会拒绝加载 root:wheel 的 plist/二进制，daemon 根本不自启。
+# 同时用 chown 与 --root-owner-group 双保险，确保所有条目为 root:wheel。
+chown -R root:wheel "$PKG"
 DEB=com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
-dpkg-deb -Zxz --build "$PKG" "$DEB"
+dpkg-deb -Zxz --root-owner-group --build "$PKG" "$DEB"
 echo "==> 生成 $DEB"
 dpkg-deb -I "$DEB" | head -20

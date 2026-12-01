@@ -20,6 +20,10 @@
 @property (nonatomic, strong) NSData *parameterSetsCache; // 最近一组 SPS/PPS（Annex-B）
 @property (nonatomic, assign) NSUInteger streamWidth;
 @property (nonatomic, assign) NSUInteger streamHeight;
+/// 新连接后等待首个 IDR：在此之前丢弃非关键帧，避免客户端收到非 IDR 花屏。
+@property (nonatomic, assign) BOOL awaitingFirstKeyframe;
+/// 用于在新连接建立时请求强制 IDR（weak：由 AppDelegate 强持有）。
+@property (nonatomic, weak) TLVideoEncoder *encoder;
 /// 保护所有 socket 状态：acceptQueue（accept）与 VideoToolbox 编码回调线程
 /// （encoder:didOutputAnnexB）并发访问，必须串行化，否则 clientFd 会被一边
 /// close 一边 send，导致向已关闭/被复用的 fd 写数据。
@@ -44,6 +48,12 @@
     [self.stateLock lock];
     self.streamWidth = width;
     self.streamHeight = height;
+    [self.stateLock unlock];
+}
+
+- (void)setEncoder:(TLVideoEncoder *)encoder {
+    [self.stateLock lock];
+    self.encoder = encoder;
     [self.stateLock unlock];
 }
 
@@ -78,19 +88,13 @@
     TLLog(@"TCP server 监听 0.0.0.0:%u", self.port);
 
     __weak TLTCPServer *weakSelf = self;
+    int capturedListenFd = fd; // cancel handler 直接用捕获的 fd，不依赖 weakSelf
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, _acceptQueue);
     dispatch_source_set_event_handler(src, ^{
         [weakSelf acceptClient];
     });
     dispatch_source_set_cancel_handler(src, ^{
-        __strong TLTCPServer *strongSelf = weakSelf;
-        if (strongSelf) {
-            [strongSelf.stateLock lock];
-            int lfd = strongSelf.listenFd;
-            strongSelf.listenFd = -1;
-            [strongSelf.stateLock unlock];
-            if (lfd >= 0) close(lfd);
-        }
+        if (capturedListenFd >= 0) close(capturedListenFd);
     });
     dispatch_resume(src);
     [self.stateLock lock];
@@ -111,9 +115,11 @@
     if (cfd < 0) return;
 
     [self.stateLock lock];
-    if (self.clientFd >= 0) {
+    // 二次校验：stop 可能在 accept 阻塞期间发生，此时 running=NO 且 listenFd 已关闭；
+    // 仍接受这个 cfd 会建立一个无人服务的连接并永久占用端口槽位。
+    if (!self.running || self.listenFd < 0 || self.clientFd >= 0) {
         [self.stateLock unlock];
-        TLLog(@"已有客户端，拒绝新连接");
+        TLLog(@"服务已停止或已有客户端，拒绝新连接");
         close(cfd);
         return;
     }
@@ -126,10 +132,18 @@
     self.clientFd = cfd;
     self.hasClient = YES;
     self.headerSent = NO;
+    // 新连接必须从一个 IDR 开始：设置门闩并请求编码器下一帧强制 IDR。
+    // 在此之前到达的非关键帧会在 encoder:didOutputAnnexB 中被丢弃。
+    self.awaitingFirstKeyframe = YES;
+    TLVideoEncoder *enc = self.encoder;
+    [self.stateLock unlock]; // forceKeyframe 内部有自己的锁，避免嵌套持锁
+
     char ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
     TLLog(@"客户端连接: %s:%d", ip, ntohs(peer.sin_port));
+    if (enc) [enc forceKeyframe];
 
+    [self.stateLock lock];
     [self sendHeaderAndParameterSetsLocked];
     [self.stateLock unlock];
 }
@@ -170,6 +184,13 @@
         [self.stateLock unlock];
         return;
     }
+    // 门闩：新连接后的第一个 IDR 之前，丢弃所有非关键帧。客户端因此不会
+    // 收到无法独立解码的 P 帧（否则会花屏约 1 秒直到下一个自然 IDR）。
+    if (self.awaitingFirstKeyframe && !keyframe) {
+        [self.stateLock unlock];
+        return;
+    }
+    if (keyframe) self.awaitingFirstKeyframe = NO;
     if (!self.headerSent) [self sendHeaderAndParameterSetsLocked];
 
     NSData *chunk = [NSData dataWithBytes:bytes length:length];
@@ -204,6 +225,7 @@
     }
     self.hasClient = NO;
     self.headerSent = NO;
+    self.awaitingFirstKeyframe = NO;
     TLLog(@"客户端断开，等待新连接");
 }
 
@@ -217,13 +239,16 @@
     [self.stateLock lock];
     self.running = NO;
     [self disconnectClientLocked];
+    // 同步关闭 listenFd 并置 -1：accept 阻塞会被打断返回，其二次校验看到
+    // running=NO 就会关闭 cfd 退出；不必等 cancel handler 异步执行。
+    int lfd = self.listenFd;
+    self.listenFd = -1;
     dispatch_source_t src = self.acceptSource;
     self.acceptSource = nil;
     [self.stateLock unlock];
 
-    if (src) {
-        dispatch_source_cancel(src);
-    }
+    if (lfd >= 0) close(lfd);
+    if (src) dispatch_source_cancel(src);
     TLLog(@"TCP server 停止");
 }
 

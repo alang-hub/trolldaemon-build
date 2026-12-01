@@ -15,6 +15,9 @@
 - (BOOL)startWithError:(NSError **)error;
 - (void)stop;
 
+/// 设置编码器引用：新客户端连接时请求强制 IDR，保证首帧可立即解码。
+- (void)setEncoder:(TLVideoEncoder *)encoder;
+
 /// 有新客户端连接时，立即发送头部 + 当前 SPS/PPS（若有）。
 /// 由 main 在编码器拿到首个参数集后调用一次以确保首帧可解码。
 - (void)sendHeaderAndParameterSetsIfNeeded;

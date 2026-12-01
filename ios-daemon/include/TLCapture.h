@@ -19,6 +19,9 @@
 /// 按配置选择后端并启动。成功返回 YES。
 - (BOOL)startWithError:(NSError **)error;
 - (void)stop;
+/// 停止采集并等待 captureQueue 上所有在途帧处理完毕（dispatch_sync 屏障）。
+/// shutdown 时必须用它而非 stop，否则在途帧会继续喂进已停止的编码器。
+- (void)stopAndWait;
 
 /// 请求在下一帧编码时强制关键帧（由 encoder 侧执行，这里仅透传语义）。
 - (void)requestKeyframe;

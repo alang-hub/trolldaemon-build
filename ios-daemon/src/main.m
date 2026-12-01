@@ -61,13 +61,16 @@
         return NO;
     }
     self.encoder.delegate = self.server;
+    // 让 server 在新客户端连接时请求强制 IDR（首帧立即解码，避免花屏）。
+    [self.server setEncoder:self.encoder];
 
     TLLog(@"trolldaemon 就绪；等待客户端连接 TCP %u", cfg.port);
     return YES;
 }
 
 - (void)shutdown {
-    [self.capture stop];
+    // 先排空采集队列，确保在途帧不会再进入编码器；再停编码器与服务器。
+    [self.capture stopAndWait];
     [self.encoder stop];
     [self.server stop];
 }
@@ -91,17 +94,31 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
 
-        // 主线程跑 runloop，信号优雅退出
+        // 主线程跑 runloop，SIGTERM/SIGINT 均优雅退出。
+        // 注意：必须先 signal(..., SIG_IGN) 让内核不要把默认动作套用到信号上，
+        // 再由 GCD dispatch source 接管（dispatch source 内部会自行 sigaction）。
         signal(SIGTERM, SIG_IGN);
         signal(SIGINT,  SIG_IGN);
-        dispatch_source_t sigSrc = dispatch_source_create(
-            DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
-        dispatch_source_set_event_handler(sigSrc, ^{
-            TLLog(@"收到 SIGTERM，退出");
+        // 用静态变量持有 source，避免作用域结束被释放；两个信号共用 handler。
+        static dispatch_source_t sigTermSrc = nil;
+        static dispatch_source_t sigIntSrc  = nil;
+        dispatch_queue_t signalQueue = dispatch_get_main_queue();
+        dispatch_block_t onSignal = ^{
             [app shutdown];
             exit(0);
+        };
+        sigTermSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, signalQueue);
+        dispatch_source_set_event_handler(sigTermSrc, ^{
+            TLLog(@"收到 SIGTERM，退出");
+            onSignal();
         });
-        dispatch_resume(sigSrc);
+        sigIntSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, signalQueue);
+        dispatch_source_set_event_handler(sigIntSrc, ^{
+            TLLog(@"收到 SIGINT，退出");
+            onSignal();
+        });
+        dispatch_resume(sigTermSrc);
+        dispatch_resume(sigIntSrc);
 
         [[NSRunLoop mainRunLoop] run];
     }

@@ -16,6 +16,9 @@
 /// PTS 计数器：只在 encodePixelBuffer（采集队列，单线程）里递增，避免与
 /// 编码回调线程读写的 encodedFrames 竞争导致时间戳重复/跳跃。
 @property (nonatomic, assign) NSUInteger ptsCounter;
+/// 串行化 encodePixelBuffer（captureQueue）与 stop（SIGTERM 主线程）：
+/// 防止 stop 的 CFRelease(_session) 与在途 EncodeFrame 构成 UAF 崩溃。
+@property (nonatomic, strong) NSLock *sessionLock;
 @end
 
 static const uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
@@ -92,6 +95,7 @@ static BOOL TLConvertSampleToAnnexB(CMSampleBufferRef sample, NSMutableData *out
     if (self) {
         _width = width;
         _height = height;
+        _sessionLock = [[NSLock alloc] init];
     }
     return self;
 }
@@ -201,7 +205,13 @@ static void TLCompressionOutputCallback(
 }
 
 - (void)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer {
-    if (!self.running || !_session || !pixelBuffer) return;
+    if (!pixelBuffer) return;
+    // 全程持锁：确保 stop 不会在校验 running 之后、EncodeFrame 之前释放 session。
+    [_sessionLock lock];
+    if (!self.running || !_session) {
+        [_sessionLock unlock];
+        return;
+    }
 
     // 用本队列独占的 ptsCounter 生成时间戳；不要用编码回调线程也在写的
     // encodedFrames，否则两条线程竞争会让 PTS 重复或倒退。
@@ -212,8 +222,9 @@ static void TLCompressionOutputCallback(
     CMTime dur = CMTimeMake(1, (int32_t)cfgFps);
     VTEncodeInfoFlags flags = 0;
     CFDictionaryRef frameProps = NULL;
+    NSDictionary *att = nil;
     if (self.forceKeyframeNext) {
-        NSDictionary *att = @{ (id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES };
+        att = @{ (id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES };
         frameProps = (__bridge CFDictionaryRef)att;
         self.forceKeyframeNext = NO;
     }
@@ -225,13 +236,16 @@ static void TLCompressionOutputCallback(
         (__bridge void *)self,
         &flags
     );
+    [_sessionLock unlock];
     if (st != noErr) {
         TLDebug(@"EncodeFrame 失败: %d", (int)st);
     }
 }
 
 - (void)forceKeyframe {
+    [_sessionLock lock];
     self.forceKeyframeNext = YES;
+    [_sessionLock unlock];
     TLDebug(@"已标记下一帧强制 IDR");
 }
 
@@ -240,6 +254,10 @@ static void TLCompressionOutputCallback(
 }
 
 - (void)stop {
+    // 锁内置 running=NO 并完成 session 释放：在途 encodePixelBuffer 要么先
+    // 拿到锁完成 EncodeFrame（之后才轮到 stop），要么在锁内看到 running=NO
+    // 直接返回，绝不会出现 CFRelease 与 EncodeFrame 并发的 UAF。
+    [_sessionLock lock];
     self.running = NO;
     if (_session) {
         VTCompressionSessionCompleteFrames(_session, kCMTimeInvalid);
@@ -247,6 +265,7 @@ static void TLCompressionOutputCallback(
         CFRelease(_session);
         _session = NULL;
     }
+    [_sessionLock unlock];
     TLLog(@"编码器停止");
 }
 

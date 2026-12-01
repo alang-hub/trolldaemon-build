@@ -18,8 +18,8 @@
 ios-daemon/
 ├── README.md                       本文件
 ├── PROTOCOL.md                     流协议规范（电脑端实现依据）
-├── Makefile                        theos 构建（推荐，直接出 rootless deb）
-├── build.sh                        clang + iOS SDK 直接编译（快速路径）
+├── Makefile                        theos 构建（备选；仓库未含 layout/，需自行补齐）
+├── build.sh                        clang + iOS SDK 直接编译（推荐，CI 已验证）
 ├── package.sh                      手动 dpkg-deb 打包（build.sh 之后用）
 ├── control                         deb 元数据（theos / package.sh 共用）
 ├── entitlements.plist              ldid 签名用权限
@@ -67,20 +67,10 @@ ios-daemon/
 
 ### 前置依赖（二选一）
 
-- **方案 A（推荐）**：安装 [theos](https://github.com/theos/theos)，并设置 `$THEOS`。theos 会处理 rootless 打包与私有框架路径。
-- **方案 B**：Xcode + iOS SDK（有公开 SDK 即可，因为私有 API 走 dlsym），另需 `ldid`（签名）、`dpkg-deb`（打包）。
+- **方案 A（推荐，CI 已验证）**：Xcode + iOS SDK（有公开 SDK 即可，因为私有 API 走 dlsym），另需 `ldid`（签名）、`dpkg-deb`（打包）。GitHub Actions 用的就是这条路径（见 CI-BUILD.md）。
+- **方案 B（备选）**：安装 [theos](https://github.com/theos/theos)。注意本仓库**未包含 `layout/` 目录**，theos 的 `package:` target 只打印提示、不会自动放入 plist/postinst；要用 theos 需自行创建 `layout/var/jb/...` 与 `layout/DEBIAN/...`（见 Makefile 末尾说明）。
 
-### 方案 A：theos 一键出 deb（推荐）
-
-```bash
-cd ios-daemon
-export THEOS=~/theos                 # 指向你的 theos 目录
-make clean
-make package THEOS_PACKAGE_SCHEME=rootless
-# 产物：packages/com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
-```
-
-### 方案 B：clang 直接编译 + 手动打包
+### 方案 A：clang 直接编译 + 手动打包（推荐）
 
 ```bash
 cd ios-daemon
@@ -96,7 +86,22 @@ ldid -Sentitlements.plist build/trolldaemon
 #   产出 com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
 ```
 
-> build.sh 使用 `xcrun -sdk iphoneos clang`，需要 Xcode 命令行工具。若你没有越狱 SDK，公开 iOS SDK 足够（私有 API 走 dlsym）；若链接 `IOSurface` 报缺失，改用 theos 方案 A。
+> build.sh 使用 `xcrun -sdk iphoneos clang`，需要 Xcode 命令行工具。公开 iOS SDK 足够（私有 API 走 dlsym）。此路径已由 GitHub Actions（macos-latest）验证可编译、签名、打包。
+
+### 方案 B（备选）：theos 出 deb
+
+本仓库未附带 `layout/`，`Makefile` 里的 `package:` target 只打印提示。要用 theos，需先补齐：
+
+```bash
+mkdir -p layout/DEBIAN layout/var/jb/usr/bin layout/var/jb/Library/LaunchDaemons
+cp com.trolllink.videodaemon.plist layout/var/jb/Library/LaunchDaemons/
+cp postinst prerm layout/DEBIAN/ && chmod 755 layout/DEBIAN/postinst layout/DEBIAN/prerm
+cp control layout/DEBIAN/control
+cp build/trolldaemon layout/var/jb/usr/bin/trolldaemon
+# 然后用 theos: make package THEOS_PACKAGE_SCHEME=rootless
+```
+
+注意 theos 打包同样要保证 root:wheel 属主（`chown -R root:wheel layout`）。推荐直接用方案 A（build.sh + package.sh），其 deb 布局已固定为 root:wheel。
 
 ---
 
@@ -120,7 +125,8 @@ dpkg -i ~/com.trolllink.videodaemon_1.0.0_iphoneos-arm64.deb
 scp build/trolldaemon root@<手机IP>:/var/jb/usr/bin/trolldaemon
 ssh root@<手机IP>
 chmod 755 /var/jb/usr/bin/trolldaemon
-ldid -S /var/jb/usr/bin/trolldaemon          # 若打包前已签可跳过
+# 必须带 entitlements 签名：裸 -S 会签成空权限，导致 IOMobileFramebuffer 被拒、采集失败！
+ldid -Sentitlements.plist /var/jb/usr/bin/trolldaemon   # 在 Mac 上对构建产物签；手机上若无 plist 需先 scp 过去
 cp com.trolllink.videodaemon.plist /var/jb/Library/LaunchDaemons/
 chown root:wheel /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist
 chmod 644 /var/jb/Library/LaunchDaemons/com.trolllink.videodaemon.plist

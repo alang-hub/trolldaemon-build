@@ -131,6 +131,17 @@
     TLLog(@"采集停止");
 }
 
+- (void)stopAndWait {
+    [self stop];
+    // stop 已取消 timer 并置空 surface；此处等 captureQueue 上所有在途 tick
+    // 跑完（含其 delegate 回调与编码器 send），保证 shutdown 后续步骤不会
+    // 与新帧并发。dispatch_sync 到串行队列构成屏障；仅可从队列外调用。
+    if (_captureQueue) {
+        dispatch_sync(_captureQueue, ^{});
+    }
+    TLLog(@"采集已完全停止（在途帧已排空）");
+}
+
 - (void)dealloc {
     [self stop];
 }
